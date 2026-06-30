@@ -13,6 +13,7 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Notes index: keep any note index inside the active project repository (for example `<project>/notes/notes_index.md`); do not maintain a shared global notes index file.
 - Every launch: read the active project's local note index if present, then read relevant linked project notes before implementation.
 - Complex tasks: write/update a short note in the active project folder during or right after implementation; then add/update that project's local note index; goal: faster future runs, less re-discovery.
+- Do not use `rg`; macOS security currently rejects it on this machine. Prefer `grep`, `find`, `git grep`, or `fd` when available.
 - No `./runner`. Guardrails: use `trash` for deletes.
 - Store temporary files under a `.tmp/` folder in the relevant project.
 - Need upstream file: stage in `/tmp/`, then cherry-pick; never overwrite tracked.
@@ -107,14 +108,8 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 
 Read `~/Projects/agent-scripts/tools.md` for the full tool catalog if it exists.
 
-### committer
-- Commit helper (PATH). Stages only listed paths; required here. Repo may also ship `./scripts/committer`.
-
 ### trash
 - Move files to Trash: `trash …` (system command).
-
-### bin/docs-list / scripts/docs-list.ts
-- Optional. Lists `docs/` + enforces front-matter. Ignore if `bin/docs-list` not installed. Rebuild: `bun build scripts/docs-list.ts --compile --outfile bin/docs-list`.
 
 ### bin/browser-tools / scripts/browser-tools.ts
 - Chrome DevTools helper. Cmds: `start`, `nav`, `eval`, `screenshot`, `pick`, `cookies`, `inspect`, `kill`.

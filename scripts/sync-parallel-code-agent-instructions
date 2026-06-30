@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd -- "$script_dir/.." && pwd)
+source_file="$repo_root/AGENTS.MD"
+
+codex_dir="${PARALLEL_CODE_CODEX_HOME:-$HOME/.parallel-code/agent-auth/codex/.codex}"
+claude_dir="${PARALLEL_CODE_CLAUDE_HOME:-$HOME/.parallel-code/agent-auth/claude/.claude}"
+
+# Keep the copied file name distinct from AGENTS.md. On default macOS
+# case-insensitive filesystems, AGENTS.MD and AGENTS.md are the same path.
+shared_file_name="agent-scripts-AGENTS.MD"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: sync-parallel-code-agent-instructions
+
+Copies agent-scripts/AGENTS.MD into Parallel Code's mounted Codex and Claude
+config directories, then ensures their loader files include it.
+
+Environment overrides:
+  PARALLEL_CODE_CODEX_HOME   default: ~/.parallel-code/agent-auth/codex/.codex
+  PARALLEL_CODE_CLAUDE_HOME  default: ~/.parallel-code/agent-auth/claude/.claude
+EOF
+}
+
+ensure_link() {
+  local loader_file=$1
+  local include_line=$2
+
+  if [ ! -e "$loader_file" ]; then
+    printf '%s\n' "$include_line" > "$loader_file"
+    return
+  fi
+
+  if grep -Fx -- "$include_line" "$loader_file" >/dev/null; then
+    return
+  fi
+
+  if [ -s "$loader_file" ]; then
+    printf '\n%s\n' "$include_line" >> "$loader_file"
+  else
+    printf '%s\n' "$include_line" > "$loader_file"
+  fi
+}
+
+sync_target() {
+  local target_dir=$1
+  local loader_name=$2
+
+  mkdir -p "$target_dir"
+  cp "$source_file" "$target_dir/$shared_file_name"
+  ensure_link "$target_dir/$loader_name" "@$shared_file_name"
+}
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+
+if [ "$#" -ne 0 ]; then
+  usage
+  exit 2
+fi
+
+if [ ! -f "$source_file" ]; then
+  printf 'Error: source instructions not found: %s\n' "$source_file" >&2
+  exit 1
+fi
+
+sync_target "$codex_dir" "AGENTS.md"
+sync_target "$claude_dir" "CLAUDE.md"
+
+printf 'Synced %s to:\n' "$source_file"
+printf '  %s/%s -> %s\n' "$codex_dir" "$shared_file_name" "$codex_dir/AGENTS.md"
+printf '  %s/%s -> %s\n' "$claude_dir" "$shared_file_name" "$claude_dir/CLAUDE.md"

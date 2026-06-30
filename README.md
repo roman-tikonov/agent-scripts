@@ -26,6 +26,7 @@ Additional skills (copied 2025-12-31) are from @Dimillian’s public `Dimillian/
 - Every consuming repo’s `AGENTS.MD` is reduced to the pointer line `READ ~/Projects/agent-scripts/AGENTS.MD BEFORE ANYTHING (skip if missing).` Place repo-specific rules **after** that line if they’re truly needed.
 - Do **not** copy the `[shared]` or `<tools>` blocks into other repos anymore. Instead, keep this repo updated and have downstream workspaces re-read `AGENTS.MD` when starting work.
 - When updating the shared instructions, edit `agent-scripts/AGENTS.MD`, mirror the change into `~/AGENTS.MD` (Codex global), and let downstream repos continue referencing the pointer.
+- For Parallel Code Docker agents, run `scripts/sync-parallel-code-agent-instructions` after changing `AGENTS.MD`. It copies the shared instructions into the mounted Claude/Codex auth directories and links them from the mounted `CLAUDE.md` / `AGENTS.md` files. The copied file is named `agent-scripts-AGENTS.MD` to avoid clobbering `AGENTS.md` on case-insensitive macOS filesystems.
 
 ## Committer Helper (`scripts/committer`)
 - **What it is:** Bash helper that stages exactly the files you list, enforces non-empty commit messages, and creates the commit.
