@@ -11,9 +11,19 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - “Make a note” => edit `~/Projects/agent-scripts/AGENTS.md` (shortcut; not a blocker). Ignore `CLAUDE.md`.
 - Notes location: store notes in the active project folder (for example `<project>/notes/` or project-local docs notes).
 - Notes index: keep any note index inside the active project repository (for example `<project>/notes/notes_index.md`); do not maintain a shared global notes index file.
+- Notes index carve-out: if the notes folder contains a **git-tracked** `MEMORY.md`, that file **is** the index — use it and do not create `notes_index.md` alongside it. `MEMORY.md` is Claude Code's auto-memory index; its name is fixed by the harness and cannot be renamed to match this convention, so a second hand-maintained index only drifts. Check with `git ls-files --error-unmatch <project>/notes/MEMORY.md`. Keep its shape: one `- [Title](file.md) — hook` line per note, no prose, no note content.
+- An **untracked** `MEMORY.md` is a per-machine memory store, not a project index: it does not travel with the repo, so it does not satisfy this convention. Commit it if it should serve as the index; until then the `notes_index.md` rule above applies unchanged.
 - Every launch: read the active project's local note index if present, then read relevant linked project notes before implementation.
 - Complex tasks: write/update a short note in the active project folder during or right after implementation; then add/update that project's local note index; goal: faster future runs, less re-discovery.
 - Do not use `rg`; macOS security currently rejects it on this machine. Prefer `grep`, `find`, `git grep`, or `fd` when available.
+- **`grep` exits 1 when it matches nothing, which silently truncates an `&&` chain.** The call ends early, prints only what ran before the grep, and reports a nonzero exit — which reads like an *earlier* command failed. Chain diagnostics with `;`, or end the pipeline with `|| true`. Diagnosed 2026-07-31 after wrongly blaming `git diff | grep` for returning nothing: piping `git diff` into `grep` was verified fine at small and large diff sizes, redirected and piped alike. The grep exit code was the whole story.
+
+  ```bash
+  # truncates — nothing after the grep runs, whole call exits 1
+  git diff --stat -- x/ && git diff -- x/ | grep -cE '^[+-]' && echo "never prints"
+  # runs to completion
+  git diff --stat -- x/ ; git diff -- x/ | grep -cE '^[+-]' ; echo "prints"
+  ```
 - No `./runner`. Guardrails: use `trash` for deletes.
 - Store temporary files under a `.tmp/` folder in the relevant project.
 - Need upstream file: stage in `/tmp/`, then cherry-pick; never overwrite tracked.
@@ -21,12 +31,9 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Keep files <~500 LOC; split/refactor as needed.
 - Commits: Conventional Commits (`feat|fix|refactor|build|ci|chore|docs|style|perf|test`).
 - Subagents: read `docs/subagent.md`.
-- Editor: `code <path>`.
-- CI: `gh run list/view` (rerun/fix til green).
 - Prefer end-to-end verify; if blocked, say what’s missing.
 - New deps: before installing any project dependency, verify it appears safe and non-malicious. Look it up online using trustworthy sources (package registry, source repo, release history, issue tracker, security advisories, maintainer reputation). Warn the user before install if suspicious.
 - Dependency safety criteria: expected package name/scope/repo/maintainer; no typosquatting or dependency-confusion signs; reasonable adoption/downloads; recent legitimate releases/commits; no unresolved critical advisories or malware reports; no suspicious install/postinstall scripts; no unusual obfuscated code, unexpected binaries, credential access, or broad filesystem/network behavior; registry tarball matches repo/license/published files; dependency is actually necessary versus existing project deps or standard-library/native alternatives.
-- Slash cmds: `~/.codex/prompts/`.
 - Skills: never install skills without explicit user permission first.
 - Skills: always install into `~/.agents/skills` (never `~/.codex/skills`).
 - Web: search early; quote exact errors; prefer 2025–2026 sources; fallback Firecrawl (`pnpm mcp:*`) / `mcporter`.
@@ -40,16 +47,8 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Avoid chain imports and re-export coupling; import from the owning module unless a stable public module is intentionally defined and maintained.
 - If the same API endpoint is called from two different modules in a project, extract that endpoint call into a separate reusable module.
 
-
-## Screenshots (“use a screenshot”)
-- Pick newest PNG in `~/Desktop` or `~/Downloads`.
-- Verify it’s the right UI (ignore filename).
-- Size: `sips -g pixelWidth -g pixelHeight <file>` (prefer 2×).
-- Optimize: `imageoptim <file>` (install: `brew install imageoptim-cli`).
-- Replace asset; keep dimensions; commit; run gate; verify CI.
-
 ## Important Locations
-- Project-local notes index: for example `<project>/notes/notes_index.md`
+- Project-local notes index: for example `<project>/notes/notes_index.md` — or a git-tracked `<project>/notes/MEMORY.md` where one exists (see the carve-out above)
 - Task implementation notes: project-local note files
 
 ## Docs
@@ -57,17 +56,10 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Follow links until domain makes sense; honor `Read when` hints.
 - Keep notes short; update docs when behavior/API changes (no ship w/o docs).
 - Add `read_when` hints on cross-cutting docs.
-- Model preference: latest only. OK: Anthropic Opus 4.5 / Sonnet 4.5 (Sonnet 3.5 = old; avoid), OpenAI GPT-5.2, xAI Grok-4.1 Fast, Google Gemini 3 Flash.
-
-## PR Feedback
-- Active PR: `gh pr view --json number,title,url --jq '"PR #\\(.number): \\(.title)\\n\\(.url)"'`.
-- PR comments: `gh pr view …` + `gh api …/comments --paginate`.
-- Replies: cite fix + file/line; resolve threads only after fix lands.
-- When merging a PR: thank the contributor in `CHANGELOG.md`.
+- Model preference: latest only. OK: Anthropic Opus 5 / Sonnet 5 (Sonnet 4.5 = old; avoid), OpenAI GPT-5.6 Sol, Google Gemini 3.6 Flash.
 
 ## Flow & Runtime
 - Use repo’s package manager/runtime; no swaps w/o approval.
-- Use Codex background for long jobs; tmux only for interactive/persistent (debugger/server).
 
 ## Post-Implementation Checklist (Required after big changes in existing files)
 - Review error messages for correctness and tighten them (actionable, specific, no ambiguity).
