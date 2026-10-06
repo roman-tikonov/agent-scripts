@@ -28,7 +28,8 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Store temporary files under a `.tmp/` folder in the relevant project.
 - Need upstream file: stage in `/tmp/`, then cherry-pick; never overwrite tracked.
 - Bugs: add regression test when it fits.
-- Keep files <~500 LOC; split/refactor as needed.
+- Complexity: keep every function within the project's complexity limit; split into named helpers, never suppress the rule.
+- File boundary = module boundary: a file is a high-cohesion, low-coupling unit. Split a file only when it holds more than one module; never split by line count alone.
 - Commits: Conventional Commits (`feat|fix|refactor|build|ci|chore|docs|style|perf|test`).
 - Subagents: read `docs/subagent.md`.
 - Prefer end-to-end verify; if blocked, say what’s missing.
