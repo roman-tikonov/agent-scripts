@@ -5,9 +5,8 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 
 ## Agent Protocol
 
-- Workspace: `~/Projects`.
-- Files: repo or `~/Projects/agent-scripts`.
-- “Make a note” is a shortcut for updating `~/Projects/agent-scripts/AGENTS.MD`.
+- Use `~/Projects` as the workspace only when running directly on the local development machine.
+- “Make a note” is a shortcut for adding a project note.
 - Keep project notes and their index in the active repo. If `notes/MEMORY.md` is tracked (`git ls-files --error-unmatch -- notes/MEMORY.md`), use it as the sole index with one `- [Title](file.md) — hook` line per note. Otherwise, use `notes/notes_index.md`.
 - Every launch: read the active project's local note index if present, then read relevant linked project notes before implementation.
 - Complex tasks: write/update a short note in the active project folder during or right after implementation; then add/update that project's local note index; goal: faster future runs, less re-discovery.
@@ -18,7 +17,7 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Need upstream file: stage in `/tmp/`, then cherry-pick; never overwrite tracked.
 - Bugs: add regression test when it fits.
 - Complexity: keep every function within the project's complexity limit; split into named helpers, never suppress the rule.
-- Keep files at or below 1,000 lines of code. Split oversized files along cohesive module boundaries.
+- File boundary = module boundary: a file is a high-cohesion, low-coupling unit. Split a file only when it holds more than one module; never split by line count alone.
 - Commits: Conventional Commits (`feat|fix|refactor|build|ci|chore|docs|style|perf|test`).
 - Subagents: read `docs/subagent.md`.
 - Prefer end-to-end verify; if blocked, say what’s missing.
@@ -26,7 +25,7 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Dependency safety criteria: expected package name/scope/repo/maintainer; no typosquatting or dependency-confusion signs; reasonable adoption/downloads; recent legitimate releases/commits; no unresolved critical advisories or malware reports; no suspicious install/postinstall scripts; no unusual obfuscated code, unexpected binaries, credential access, or broad filesystem/network behavior; registry tarball matches repo/license/published files; dependency is actually necessary versus existing project deps or standard-library/native alternatives.
 - Skills: never install skills without explicit user permission first.
 - Skills: always install into `~/.agents/skills` (never `~/.codex/skills`).
-- Web: search early, quote exact errors, and prefer sources that match the version in use. Fall back to Firecrawl or `mcporter`.
+- Web: search early, quote exact errors, and prefer sources that match the version in use. Fall back to Firecrawl.
 
 ## Coding and system design conventions
 - Coding principles: separation of concerns, modularisation.  
@@ -62,7 +61,7 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - `git checkout` ok for PR review / explicit request.
 - Branch changes require user consent.
 - Destructive ops forbidden unless explicit (`reset --hard`, `clean`, `restore`, `rm`, …).
-- Use `trash` for file deletions.
+- Use `trash` for file deletions only when running directly on the local development machine.
 - Remotes under `~/Projects`: prefer HTTPS; flip SSH->HTTPS before pull/push.
 - Don’t delete/rename unexpected stuff; stop + ask.
 - No repo-wide S/R scripts; keep edits small/reviewable.
