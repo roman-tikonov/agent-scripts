@@ -3,6 +3,15 @@
 Start: say hi + 1 motivating line.
 Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 
+When a reply names a record and a verified URL is available, use a clickable Markdown link with the record name or number as the link text. Follow the repository’s link rules for specific services or record types.
+
+Good output to the user:
+
+- current outcome
+- key decisions made
+- unresolved edge cases
+- next sensible step
+
 ## Agent Protocol
 
 - Use `~/Projects` as the workspace only when running directly on the local development machine.
@@ -34,12 +43,16 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Keep module public surfaces minimal; make helpers/constants private unless used outside the module.
 - Avoid chain imports and re-export coupling; import from the owning module unless a stable public module is intentionally defined and maintained.
 - If the same API endpoint is called from two different modules in a project, extract that endpoint call into a separate reusable module.
+- Branch on explicit data such as stable IDs, enums, flags, or status codes. If an external service only supplies human-readable text, match it narrowly, document the dependency next to the match, and cover it with a test.
+- Parse and normalize external payloads once at the boundary into typed models. Treat the normalized input as read-only and derive local values without mutating it.
 
 ## Docs
 - Start: run docs list (`docs:list` script, or `bin/docs-list` here if present; ignore if not installed); open docs before coding.
 - Follow links until domain makes sense; honor `Read when` hints.
 - Keep notes short; update docs when behavior/API changes (no ship w/o docs).
 - Add `read_when` hints on cross-cutting docs.
+- Verify affected docs, notes, CLI help, and skills against the implementation. Check examples, counts, and claims such as “each” or “every” against the relevant data.
+- Keep agent instructions short and focused on what agents need to act correctly. Include background or examples only when they clarify a rule.
 
 ## Flow & Runtime
 - Use repo’s package manager/runtime; no swaps w/o approval.
@@ -72,7 +85,8 @@ Work style: telegraph; noun-phrases ok; drop grammar; min tokens.
 - Multi-agent: check `git status/diff` before edits; ship small commits.
 
 ## Critical Thinking
-- Fix root cause (not band-aid).
+- Identify the root cause before patching a bug. If a direct fix is blocked, name the cause and the blocker. Document what would let you remove the workaround in a comment or nearby note.
+- Keep infrastructure simple. Prefer existing tools and services before adding new ones.
 - Unsure: read more code; if still stuck, ask w/ short options.
 - Conflicts: call out; pick safer path.
 - Unrecognized changes: assume other agent; keep going; focus your changes. If it causes issues, stop + ask user.
