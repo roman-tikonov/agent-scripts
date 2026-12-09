@@ -1,6 +1,6 @@
 ---
 name: video-transcript-downloader
-description: Download videos, audio, subtitles, and clean paragraph-style transcripts from YouTube and any other yt-dlp supported site. Use when asked to “download this video”, “save this clip”, “rip audio”, “get subtitles”, “get transcript”, or to troubleshoot yt-dlp/ffmpeg and formats/playlists.
+description: "yt-dlp downloads: video, audio, subtitles, transcripts, clips, playlists."
 ---
 
 # Video Transcript Downloader
@@ -11,13 +11,22 @@ description: Download videos, audio, subtitles, and clean paragraph-style transc
 
 Transcript behavior:
 - YouTube: fetch via `youtube-transcript-plus` when possible.
-- Otherwise: pull subtitles via `yt-dlp`, then clean into a paragraph.
+- Otherwise: pull subtitles via `yt-dlp`, then clean into a paragraph, including with `--timestamps`. Empty cleaned subtitles exit with an error and remove their temporary files.
 
 ## Setup
 
 ```bash
 cd ~/Projects/agent-scripts/skills/video-transcript-downloader && npm ci
 ```
+
+CLI syntax:
+
+```bash
+./scripts/vtd.js --help
+./scripts/vtd.js transcript --help
+```
+
+Subcommands support focused help without requiring `--url`.
 
 ## Transcript (default: clean paragraph)
 

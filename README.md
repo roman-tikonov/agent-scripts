@@ -1,14 +1,64 @@
 # Agent Scripts
 
-This folder collects the Sweetistics guardrail helpers so they are easy to reuse in other repos or share during onboarding. Everything here is copied verbatim from `/Users/steipete/Projects/sweetistics` on 2025-11-08 unless otherwise noted.
+Shared agent instructions, skills, and small portable helpers for local workspaces.
 
-Additional skills (copied 2025-12-31) are from @Dimillian’s public `Dimillian/Skills` repository:
-- `skills/swift-concurrency-expert`
-- `skills/swiftui-liquid-glass`
-- `skills/swiftui-performance-audit`
-- `skills/swiftui-view-refactor`
+This repo is the canonical place for:
+- `AGENTS.MD`: shared hard rules for Codex/Claude-style agents
+- `skills/`: reusable workflow skills, including repo-owned skills exposed by symlink
+- `scripts/`: dependency-light helpers used across projects
+- `hooks/`: local guardrails such as skill validation
 
-## Skill Discovery + Install (`npx skills`)
+## Skills
+
+Skills are the main routing layer. Each `skills/<name>/SKILL.md` has YAML front matter:
+
+```yaml
+---
+name: skill-name
+description: "Short generic trigger phrase."
+---
+```
+
+Rules:
+- Keep descriptions short and generic; optimize for routing, not documentation.
+- Keep skill bodies terse and operational.
+- Prefer helper scripts under `skills/<name>/scripts/` when a workflow has repeatable commands.
+- Validate after edits: `scripts/validate-skills`.
+- Quote `description` in front matter.
+
+Global discovery is built by `scripts/sync-skills` (idempotent; run on every Mac after cloning or adding skills):
+- Codex scans nested dirs, so it gets whole-root links: `~/.codex/skills/agent-scripts -> ~/Projects/agent-scripts/skills`, `~/.codex/skills/manager -> ~/Projects/manager/skills`.
+- Claude Code loads only `~/.claude/skills/<name>/SKILL.md` (exactly one level deep; per-entry symlinks are followed, category subfolders are not scanned — verified on 2.1.197). It gets a flat per-skill link mirror covering both repos plus machine-local `~/.codex/skills/<name>` extras.
+- Name collisions resolve agent-scripts > manager > codex-local; the script prints skipped duplicates and prunes broken/stale managed links.
+- Real destination files and directories are preserved. A real Claude skill directory with a Codex backlink to that same directory satisfies local ownership; other real destination conflicts are reported and make sync fail.
+
+For the specific legacy topology `~/.claude/skills/NAME/NAME -> ~/.codex/skills/NAME -> ~/.claude/skills/NAME`, invoke the sync owner directly with an explicit allowlist:
+
+```bash
+/absolute/path/to/agent-scripts/scripts/sync-skills --repair-nested-self-links --dry-run -- boxd-cli boxd-setup-deploy
+```
+
+```bash
+/absolute/path/to/agent-scripts/scripts/sync-skills --repair-nested-self-links -- boxd-cli boxd-setup-deploy
+```
+
+This mode validates every candidate before unlinking only the extra nested leaves. It preserves the real skill directories, assets, and valid Codex backlinks, and exits before creating roots, building mirrors, pruning, or touching instruction pointers. Names must start with an ASCII letter or digit and contain only letters, digits, `.`, `_`, or `-`; duplicates, missing names, and unknown arguments are rejected. A missing nested leaf is a no-op only with the expected surrounding topology. Redirected/inaccessible roots, unexpected objects or literal targets, and changed directory/link identities cause refusal. Rechecks before each unlink are not atomic concurrency protection; a later error stops the batch and reports removals already completed, without rollback.
+
+The read-only `skills/fleet-maintenance/scripts/agent-skill-links-audit.sh` reports same-name nested ancestor loops as `reason=nested-self-link`. This is narrow detection, not an exhaustive graph validator. Its `--repair` remains a broad sync through `~/Projects/agent-scripts/scripts/sync-skills`; it is not the scoped repair above. Run `scripts/test-sync-skills` for isolated fixture coverage; `scripts/test-sync-skills --recurrence-only /absolute/path/to/old-sync-skills` runs the unchanged recurrence assertion against an original helper.
+
+Shared personal skills live as real folders in `skills/`. Public OpenClaw shared skills live in `../agent-skills` and are exposed here with tracked relative symlinks. Repo-owned skills stay canonical in their repo and are exposed here the same way, for example:
+
+```text
+skills/autoreview -> ../../agent-skills/skills/autoreview
+skills/discrawl -> ../../discrawl/.agents/skills/discrawl
+skills/peekaboo -> ../../peekaboo/skills/peekaboo
+```
+
+Current symlinked repo-owned skills include `birdclaw`, `discrawl`, `gog`, `imsg`, `peekaboo`, `slacrawl`, `wacli`, and `wacrawl`.
+
+Keep `~/Projects/peekaboo` cloned and current before syncing the Peekaboo skill. Its `skills/peekaboo/SKILL.md` owns command, permission, capture, and interaction guidance; edit that source instead of adding another copy here. After updating both repositories, run `scripts/sync-skills` and verify the Peekaboo skill resolves through the Codex and Claude mirrors.
+
+### Skill Discovery + Install (`npx skills`)
 - Quick help: `npx skills --help`
 - Discover interactively: `npx skills find [query]`
 - Discover from repo listing: `npx skills add openai/skills -l`
@@ -16,38 +66,62 @@ Additional skills (copied 2025-12-31) are from @Dimillian’s public `Dimillian/
 - Install from another repo: `npx skills add <owner>/<repo> --skill <skill-name> -g -y`
 - Verify global installs: `npx skills list -g`
 
-## Syncing With Other Repos
-- Treat this repo as the canonical mirror for the shared guardrail helpers. Whenever you edit `scripts/committer` or `scripts/docs-list.ts` in any repo, copy the change here and then back out to every other repo that carries the same helpers so they stay byte-identical.
-- When someone says “sync agent scripts,” pull the latest changes here, ensure downstream repos have the pointer-style `AGENTS.MD`, copy any helper updates into place, and reconcile differences before moving on.
-- Keep every file dependency-free and portable: the scripts must run in isolation across repos. Do not add `tsconfig` path aliases, shared source folders, or any other Sweetistics-specific imports—inline tiny helpers or duplicate the minimum code needed so the mirror stays self-contained.
+## Agent Instructions
 
-## Pointer-Style AGENTS
-- Shared guardrail text now lives only inside this repo: `AGENTS.MD` (shared rules + tool list).
-- Every consuming repo’s `AGENTS.MD` is reduced to the pointer line `READ ~/Projects/agent-scripts/AGENTS.MD BEFORE ANYTHING (skip if missing).` Place repo-specific rules **after** that line if they’re truly needed.
-- Do **not** copy the `[shared]` or `<tools>` blocks into other repos anymore. Instead, keep this repo updated and have downstream workspaces re-read `AGENTS.MD` when starting work.
-- When updating the shared instructions, edit `agent-scripts/AGENTS.MD`, mirror the change into `~/AGENTS.MD` (Codex global), and let downstream repos continue referencing the pointer.
-- For Parallel Code Docker agents, run `scripts/sync-parallel-code-agent-instructions` after changing `AGENTS.MD`. It copies the shared instructions into the mounted Claude/Codex auth directories and links them from the mounted `CLAUDE.md` / `AGENTS.md` files. The copied file is named `agent-scripts-AGENTS.MD` to avoid clobbering `AGENTS.md` on case-insensitive macOS filesystems.
+Shared hard rules live in `AGENTS.MD`.
 
-## Committer Helper (`scripts/committer`)
-- **What it is:** Bash helper that stages exactly the files you list, enforces non-empty commit messages, and creates the commit.
+Global setup (also maintained by `scripts/sync-skills`; Claude Code reads `CLAUDE.md` only, so it links to the shared `AGENTS.MD`):
+- `~/.codex/AGENTS.md -> ~/Projects/agent-scripts/AGENTS.MD`
+- `~/.claude/CLAUDE.md -> ~/Projects/agent-scripts/AGENTS.MD`
+- `~/.claude/AGENTS.md -> ~/Projects/agent-scripts/AGENTS.MD`
 
-## Docs Lister (`scripts/docs-list.ts`)
-- **What it is:** tsx script that walks `docs/`, enforces front-matter (`summary`, `read_when`), and prints the summaries surfaced by `pnpm run docs:list`. Other repos can wire the same command into their onboarding flow.
-- **Binary build:** `bin/docs-list` is the compiled Bun CLI; regenerate it after editing `scripts/docs-list.ts` via `bun build scripts/docs-list.ts --compile --outfile bin/docs-list`.
+Downstream repos should use a pointer-style `AGENTS.MD`:
 
-## Browser Tools (`bin/browser-tools`)
-- **What it is:** A standalone Chrome helper inspired by Mario Zechner’s [“What if you don’t need MCP?”](https://mariozechner.at/posts/2025-11-02-what-if-you-dont-need-mcp/) article. It launches/inspects DevTools-enabled Chrome profiles, pastes prompts, captures screenshots, and kills stray helper processes without needing the full Oracle CLI.
-- **Usage:** Prefer the compiled binary: `bin/browser-tools --help`. Common commands include `start --profile`, `nav <url>`, `eval '<js>'`, `screenshot`, `search --content "<query>"`, `content <url>`, `inspect`, and `kill --all --force`.
-- **Rebuilding:** The binary is not tracked in git. Re-generate it with `bun build scripts/browser-tools.ts --compile --target bun --outfile bin/browser-tools` (requires Bun) and leave transient `node_modules`/`package.json` out of the repo.
-- **Portability:** The tool has zero repo-specific imports. Copy the script or the binary into other automation projects as needed and keep this copy in sync with downstream forks. It detects Chrome sessions launched via `--remote-debugging-port` **and** `--remote-debugging-pipe`, so list/kill works for both styles.
+```text
+READ ~/Projects/agent-scripts/AGENTS.MD BEFORE ANYTHING (skip if missing).
+```
 
-## Sync Expectations
-- This repository is the canonical mirror for the guardrail helpers used in mcporter and other Sweetistics projects. Whenever you edit `scripts/committer`, `scripts/docs-list.ts`, or related guardrail files in another repo, copy the changes back here immediately (and vice versa) so the code stays byte-identical.
-- When someone asks to “sync agent scripts,” update this repo, compare it against the active project, and reconcile differences in both directions before continuing.
+Repo-specific rules go below that pointer. Do not copy the shared blocks into downstream repos.
 
-## @steipete Agent Instructions (pointer workflow)
-- The only full copies of the guardrails are `agent-scripts/AGENTS.MD` and `~/AGENTS.MD`. Downstream repos should contain the pointer line plus any repo-local additions.
-- During a sync sweep: pull latest `agent-scripts`, ensure each target repo’s `AGENTS.MD` contains the pointer line at the top, append any repo-local notes beneath it, and update the helper scripts as needed.
-- If a repo needs custom instructions, clearly separate them from the pointer so future sweeps don’t overwrite local content.
-- For submodules (Peekaboo/*), repeat the pointer check inside each subrepo, push those changes, then bump submodule SHAs in the parent repo.
-- Skip experimental repos (e.g., `poltergeist-pitui`) unless explicitly requested.
+For Parallel Code Docker agents, run `scripts/sync-parallel-code-agent-instructions` after changing `AGENTS.MD`. It copies the shared instructions into the mounted Claude/Codex auth directories and links them from the mounted `CLAUDE.md` / `AGENTS.md` files. The copied file is named `agent-scripts-AGENTS.MD` to avoid clobbering `AGENTS.md` on case-insensitive macOS filesystems.
+
+## Helpers
+
+`scripts/sync-skills`
+- Builds the per-machine skill mirror: Codex whole-root links, Claude flat per-skill links, shared `AGENTS.MD` pointers.
+- Idempotent; prints changes only, prunes broken/stale managed links, never clobbers real files.
+- No arguments runs ordinary sync; `--help` prints usage. Only the scoped `--repair-nested-self-links` mode accepts `--dry-run`.
+
+`scripts/validate-skills`
+- Checks every `skills/*/SKILL.md`.
+- Verifies YAML front matter plus required `name` and `description`.
+- Enable as a local hook with `git config core.hooksPath hooks`.
+
+`scripts/docs-list.ts`
+- Walks `docs/`.
+- Enforces `summary` and `read_when` front matter.
+- Prints onboarding summaries for repos that wire it in.
+
+`scripts/browser-tools.ts`
+- Standalone Chrome DevTools helper.
+- Profile copies are staged before replacement so failed copies preserve existing data. Failed startup stops only the process it launched. The picker supports SVG classes, and serialized console reads release object handles.
+- `content` and `search` fail on navigation errors; a loaded article remains readable when only network idle times out. Individual `search --content` failures are reported per result.
+- Common commands: `start --profile`, `nav <url>`, `eval '<js>'`, `screenshot`, `console`, `network`, `search --content "<query>"`, `content <url>`, `inspect`, `kill --all --force`.
+- Build optional binary with `bun build scripts/browser-tools.ts --compile --target bun --outfile bin/browser-tools`.
+
+## Syncing
+
+Treat this repo as canonical for shared agent rules and portable helper scripts.
+
+When syncing downstream repos:
+- Pull latest here first.
+- Ensure each target repo starts with the pointer-style `AGENTS.MD`.
+- Preserve repo-local rules below the pointer.
+- Copy helper changes both directions only when the helper is meant to stay byte-identical.
+- Keep scripts dependency-free and portable; no repo-specific imports or path aliases.
+
+For submodules, repeat the pointer check inside each subrepo, push those changes, then bump submodule SHAs in the parent repo.
+
+## Releases
+
+See [RELEASING.md](RELEASING.md) for the signed-tag GitHub release workflow and its no-publish rehearsal.

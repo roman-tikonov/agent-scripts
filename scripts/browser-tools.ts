@@ -8,15 +8,75 @@
  * directly via the DevTools protocol without pulling in a large MCP server.
  */
 import { Command } from 'commander';
-import { execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
-import puppeteer from 'puppeteer-core';
+import puppeteer, { type HTTPRequest } from 'puppeteer-core';
+
+export async function readConsoleHandle(handle: {
+  jsonValue: () => Promise<unknown>;
+  dispose?: () => Promise<void> | void;
+}): Promise<unknown> {
+  try {
+    return await handle.jsonValue();
+  } finally {
+    try {
+      await handle.dispose?.();
+    } catch {
+      // The value is already copied. A dispose failure must not replace it.
+    }
+  }
+}
+
+export function formatConsoleValue(value: unknown, depth = 0, maxDepth = 10): string {
+  if (depth > maxDepth) {
+    return '[Object]';
+  }
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (typeof value === 'string') return `'${value}'`;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (typeof value === 'function') return '[Function]';
+  if (Array.isArray(value)) {
+    const items = value.map((item) => formatConsoleValue(item, depth + 1, maxDepth));
+    return `[ ${items.join(', ')} ]`;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value).map(([key, item]) => `${key}: ${formatConsoleValue(item, depth + 1, maxDepth)}`);
+    return entries.length > 0 ? `{ ${entries.join(', ')} }` : '{}';
+  }
+  return String(value);
+}
+
+export async function serializeConsoleMessage(msg: {
+  args: () => Array<{ jsonValue: () => Promise<unknown>; dispose?: () => Promise<void> | void }>;
+  text: () => string;
+}): Promise<string> {
+  try {
+    const values = await Promise.all(
+      msg.args().map(async (arg) => {
+        try {
+          return formatConsoleValue(await readConsoleHandle(arg));
+        } catch (error) {
+          const errorMsg = error instanceof Error ? error.message : String(error);
+          if (errorMsg.includes('circular')) return '[Circular]';
+          if (errorMsg.includes('reference chain')) return '[DeepObject]';
+          return '[Unserializable]';
+        }
+      }),
+    );
+    return values.join(' ');
+  } catch {
+    return msg.text();
+  }
+}
 
 /** Utility type so TypeScript knows the async function constructor */
 type AsyncFunctionCtor = new (...args: string[]) => (...fnArgs: unknown[]) => Promise<unknown>;
@@ -31,6 +91,157 @@ function browserURL(port: number): string {
 
 async function connectBrowser(port: number) {
   return puppeteer.connect({ browserURL: browserURL(port), defaultViewport: null });
+}
+
+type DevtoolsSession = {
+  disconnect: () => Promise<void>;
+};
+
+export async function waitForDevtools(options: {
+  connect: () => Promise<DevtoolsSession>;
+  kill: () => void;
+  attempts?: number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<boolean> {
+  const attempts = options.attempts ?? 30;
+  const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      const browser = await options.connect();
+      await browser.disconnect();
+      return true;
+    } catch {
+      await sleep(500);
+    }
+  }
+  options.kill();
+  return false;
+}
+
+export function killDetachedProcess(pid: number | undefined): void {
+  if (!pid || pid <= 0) {
+    return;
+  }
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, 'SIGTERM');
+      return;
+    } catch {
+      // Not a process-group leader, or it already exited.
+    }
+  }
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {
+    // The process already exited.
+  }
+}
+
+function resolveComparablePath(inputPath: string): string {
+  let existingPath = path.resolve(inputPath);
+  const missingSegments: string[] = [];
+  while (!existsSync(existingPath)) {
+    const parent = path.dirname(existingPath);
+    if (parent === existingPath) break;
+    missingSegments.unshift(path.basename(existingPath));
+    existingPath = parent;
+  }
+  return path.join(realpathSync(existingPath), ...missingSegments);
+}
+
+function pathsOverlap(first: string, second: string): boolean {
+  const relative = path.relative(first, second);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function pathExists(target: string): boolean {
+  try {
+    lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function removeStaging(staging: string): void {
+  rmSync(staging, { recursive: true, force: true });
+}
+
+function removeReplacedPath(target: string): void {
+  if (lstatSync(target).isSymbolicLink()) {
+    unlinkSync(target);
+    return;
+  }
+  rmSync(target, { recursive: true, force: true });
+}
+
+function stagingDirectoryBeside(target: string): string {
+  const parent = path.dirname(target);
+  mkdirSync(parent, { recursive: true });
+  return mkdtempSync(path.join(parent, `.${path.basename(target)}.profile-copy-staging-`));
+}
+
+function replaceWithStaging(target: string, staging: string): void {
+  const backup = `${staging}.replaced`;
+  let movedAside = false;
+  try {
+    if (pathExists(target)) {
+      renameSync(target, backup);
+      movedAside = true;
+    }
+    renameSync(staging, target);
+  } catch (error) {
+    if (movedAside && !pathExists(target)) {
+      try {
+        renameSync(backup, target);
+      } catch {
+        // The original directory stays at the backup path if it cannot be moved back.
+      }
+    }
+    removeStaging(staging);
+    throw error;
+  }
+  if (movedAside) {
+    removeReplacedPath(backup);
+  }
+}
+
+export function copyChromeProfile(sourceDir: string, profileDir: string): void {
+  const source = realpathSync(sourceDir);
+  if (!statSync(source).isDirectory()) {
+    throw new Error('Chrome profile source must be a directory');
+  }
+
+  let destinationLinkExists = false;
+  try {
+    destinationLinkExists = lstatSync(profileDir).isSymbolicLink();
+  } catch {
+    // Missing destinations are created below.
+  }
+  if (destinationLinkExists && !existsSync(profileDir)) {
+    throw new Error('Chrome profile destination symlink target does not exist');
+  }
+
+  const destination = resolveComparablePath(profileDir);
+  if (pathsOverlap(source, destination) || pathsOverlap(destination, source)) {
+    throw new Error('Chrome profile source and destination must not overlap');
+  }
+
+  // Copy beside the destination first. A failed copy must leave that directory as it was.
+  const replacingDirectory = existsSync(profileDir) && statSync(profileDir).isDirectory();
+  const replaceTarget = replacingDirectory ? destination : profileDir;
+  const staging = stagingDirectoryBeside(replaceTarget);
+  try {
+    cpSync(source, staging, {
+      recursive: true,
+      force: true,
+      verbatimSymlinks: true,
+    });
+  } catch (error) {
+    removeStaging(staging);
+    throw error;
+  }
+  replaceWithStaging(replaceTarget, staging);
 }
 
 async function getActivePage(port: number) {
@@ -70,34 +281,32 @@ program
 
     if (killExisting) {
       try {
-        execSync("killall 'Google Chrome'", { stdio: 'ignore' });
+        execFileSync('killall', ['Google Chrome'], { stdio: 'ignore' });
       } catch {
         // ignore missing processes
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    execSync(`mkdir -p "${profileDir}"`);
+    mkdirSync(profileDir, { recursive: true });
     if (profile) {
-      const source = `${path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome')}/`;
-      execSync(`rsync -a --delete "${source}" "${profileDir}/"`, { stdio: 'ignore' });
+      const source = path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome');
+      copyChromeProfile(source, profileDir);
     }
 
-    spawn(chromePath, [`--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-popup-blocking'], {
-      detached: true,
-      stdio: 'ignore',
-    }).unref();
+    const child = spawn(
+      chromePath,
+      [`--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, '--no-first-run', '--disable-popup-blocking'],
+      {
+        detached: true,
+        stdio: 'ignore',
+      },
+    );
+    child.unref();
 
-    let connected = false;
-    for (let attempt = 0; attempt < 30; attempt++) {
-      try {
-        const browser = await connectBrowser(port);
-        await browser.disconnect();
-        connected = true;
-        break;
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-    }
+    const connected = await waitForDevtools({
+      connect: () => connectBrowser(port),
+      kill: () => killDetachedProcess(child.pid),
+    });
 
     if (!connected) {
       console.error(`✗ Failed to start Chrome on port ${port}`);
@@ -313,19 +522,34 @@ program
               });
             };
 
+            const readClassName = (className: unknown): string => {
+              if (typeof className === 'string') {
+                return className;
+              }
+              // SVG elements expose className as an SVGAnimatedString, not a string.
+              if (className !== null && typeof className === 'object' && 'baseVal' in className) {
+                const baseVal = (className as { baseVal?: unknown }).baseVal;
+                if (typeof baseVal === 'string') {
+                  return baseVal;
+                }
+              }
+              return '';
+            };
+
             const serialize = (el: HTMLElement) => {
               const parents: string[] = [];
               let current = el.parentElement;
               while (current && current !== document.body) {
                 const id = current.id ? `#${current.id}` : '';
-                const cls = current.className ? `.${current.className.trim().split(/\s+/).join('.')}` : '';
+                const clsName = readClassName(current.className);
+                const cls = clsName ? `.${clsName.trim().split(/\s+/).join('.')}` : '';
                 parents.push(`${current.tagName.toLowerCase()}${id}${cls}`);
                 current = current.parentElement;
               }
               return {
                 tag: el.tagName.toLowerCase(),
                 id: el.id || null,
-                class: el.className || null,
+                class: readClassName(el.className) || null,
                 text: el.textContent?.trim()?.slice(0, 200) || null,
                 html: el.outerHTML.slice(0, 500),
                 parents: parents.join(' > '),
@@ -416,14 +640,13 @@ program
   .option('--timeout <seconds>', 'Capture duration in seconds (default: 5 for one-shot, infinite for --follow)', (value) => Number.parseInt(value, 10))
   .option('--color', 'Force color output')
   .option('--no-color', 'Disable color output')
-  .option('--no-serialize', 'Disable object serialization (show raw text only)', false)
+  .option('--no-serialize', 'Disable object serialization (show raw text only)')
   .action(async (options) => {
     const port = options.port as number;
     const follow = options.follow as boolean;
     const timeout = options.timeout as number | undefined;
     const typesFilter = options.types as string | undefined;
-    const noSerialize = options.noSerialize as boolean;
-    const serialize = !noSerialize;
+    const serialize = options.serialize !== false;
 
     // Track explicit color flags by looking at argv to avoid Commander defaults overriding TTY detection.
     const argv = process.argv.slice(2);
@@ -467,55 +690,6 @@ program
       return now.toTimeString().split(' ')[0] + '.' + now.getMilliseconds().toString().padStart(3, '0');
     };
 
-    // Serialize value in Node.js util.inspect style with depth limit
-    const formatValue = (value: any, depth = 0, maxDepth = 10): string => {
-      if (depth > maxDepth) {
-        return '[Object]';
-      }
-
-      if (value === null) return 'null';
-      if (value === undefined) return 'undefined';
-      if (typeof value === 'string') return `'${value}'`;
-      if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-      if (typeof value === 'function') return '[Function]';
-
-      if (Array.isArray(value)) {
-        const items = value.map((v) => formatValue(v, depth + 1, maxDepth));
-        return `[ ${items.join(', ')} ]`;
-      }
-
-      if (typeof value === 'object') {
-        const entries = Object.entries(value).map(([k, v]) => `${k}: ${formatValue(v, depth + 1, maxDepth)}`);
-        return entries.length > 0 ? `{ ${entries.join(', ')} }` : '{}';
-      }
-
-      return String(value);
-    };
-
-    // Serialize console message arguments
-    const serializeArgs = async (msg: any): Promise<string> => {
-      try {
-        const args = msg.args();
-        const values = await Promise.all(
-          args.map(async (arg: any) => {
-            try {
-              const value = await arg.jsonValue();
-              return formatValue(value);
-            } catch (error) {
-              const errorMsg = error instanceof Error ? error.message : String(error);
-              if (errorMsg.includes('circular')) return '[Circular]';
-              if (errorMsg.includes('reference chain')) return '[DeepObject]';
-              return '[Unserializable]';
-            }
-          })
-        );
-        return values.join(' ');
-      } catch {
-        // Fallback to text representation
-        return msg.text();
-      }
-    };
-
     const formatMessage = (type: string, text: string, location?: { url?: string; lineNumber?: number }) => {
       const color = typeColors[type] || white;
       const timestamp = formatTimestamp();
@@ -534,7 +708,7 @@ program
           return; // Filter out unwanted types
         }
 
-        const text = serialize ? await serializeArgs(msg) : msg.text();
+        const text = serialize ? await serializeConsoleMessage(msg) : msg.text();
         console.log(formatMessage(type, text, msg.location()));
       });
 
@@ -581,6 +755,129 @@ program
   });
 
 program
+  .command('network')
+  .description('Capture network requests from the active tab from attach time; websocket shows only the upgrade handshake.')
+  .option('--port <number>', 'Debugger port (default: 9222)', (value) => Number.parseInt(value, 10), DEFAULT_PORT)
+  .option('--types <list>', 'Comma-separated resource types (e.g., xhr,fetch,document). Default: all')
+  .option('--follow', 'Continuous monitoring mode (like tail -f)', false)
+  .option('--timeout <seconds>', 'Capture duration in seconds (default: 5 for one-shot, infinite for --follow)', (value) => Number.parseInt(value, 10))
+  .option('--color', 'Force color output')
+  .option('--no-color', 'Disable color output')
+  .action(async (options) => {
+    const port = options.port as number;
+    const follow = options.follow as boolean;
+    const timeout = options.timeout as number | undefined;
+    const typesFilter = options.types as string | undefined;
+
+    // Track explicit color flags by looking at argv to avoid Commander defaults overriding TTY detection.
+    const argv = process.argv.slice(2);
+    const colorFlag = argv.includes('--color') ? true : argv.includes('--no-color') ? false : undefined;
+
+    // Determine if we should use colors: explicit flag or TTY auto-detection
+    const useColor = colorFlag ?? process.stdout.isTTY;
+
+    const allowedTypes = typesFilter
+      ? new Set(typesFilter.split(',').map((t) => t.trim().toLowerCase()))
+      : null; // null means show all types
+
+    // Color functions (no-op if colors disabled)
+    const colorize = (text: string, colorCode: string) => (useColor ? `\x1b[${colorCode}m${text}\x1b[0m` : text);
+    const red = (text: string) => colorize(text, '31');
+    const yellow = (text: string) => colorize(text, '33');
+    const green = (text: string) => colorize(text, '32');
+    const cyan = (text: string) => colorize(text, '36');
+    const gray = (text: string) => colorize(text, '90');
+    const white = (text: string) => text;
+
+    const statusColor = (status: number) => {
+      if (status >= 400) return red;
+      if (status >= 300) return yellow;
+      if (status >= 200) return green;
+      return white;
+    };
+
+    const pad = (s: string, width: number) => (s.length >= width ? s : s + ' '.repeat(width - s.length));
+
+    // Helper function definitions (outside try/catch as they don't need error handling)
+    const formatTimestamp = () => {
+      const now = new Date();
+      return now.toTimeString().split(' ')[0] + '.' + now.getMilliseconds().toString().padStart(3, '0');
+    };
+
+    // Execution code (needs try/catch for error handling)
+    const { browser, page } = await getActivePage(port);
+
+    try {
+      // Same HTTPRequest instance reaches response/failure; WeakMap avoids URL collisions.
+      const requestStartedAt = new WeakMap<HTTPRequest, number>();
+
+      page.on('request', (req) => {
+        const resourceType = req.resourceType();
+        if (allowedTypes && !allowedTypes.has(resourceType)) {
+          return;
+        }
+        requestStartedAt.set(req, Date.now());
+        console.log(`${cyan('[REQ ]')} ${gray(formatTimestamp())} ${pad(req.method(), 6)} ${pad(resourceType, 9)} ${req.url()}`);
+      });
+
+      page.on('response', (resp) => {
+        const req = resp.request();
+        const resourceType = req.resourceType();
+        if (allowedTypes && !allowedTypes.has(resourceType)) {
+          return;
+        }
+        const status = resp.status();
+        const startedAt = requestStartedAt.get(req);
+        const ms = startedAt !== undefined ? Date.now() - startedAt : undefined;
+        const durationStr = ms !== undefined ? gray(` (${ms}ms)`) : '';
+        console.log(`${statusColor(status)('[RESP]')} ${gray(formatTimestamp())} ${pad(String(status), 6)} ${pad(resourceType, 9)} ${req.url()}${durationStr}`);
+      });
+
+      page.on('requestfailed', (req) => {
+        const resourceType = req.resourceType();
+        if (allowedTypes && !allowedTypes.has(resourceType)) {
+          return;
+        }
+        const failure = req.failure();
+        const reason = failure ? failure.errorText : 'unknown';
+        console.log(`${red('[FAIL]')} ${gray(formatTimestamp())} ${pad(req.method(), 6)} ${pad(resourceType, 9)} ${req.url()}  ${red('(' + reason + ')')}`);
+      });
+
+      if (follow) {
+        // Continuous monitoring mode
+        console.log(gray('Monitoring network requests (Ctrl+C to stop)...'));
+        const waitForExit = () =>
+          new Promise<void>((resolve) => {
+            const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+            const onSignal = () => {
+              cleanup();
+              resolve();
+            };
+            const onBeforeExit = () => {
+              cleanup();
+              resolve();
+            };
+            const cleanup = () => {
+              signals.forEach((signal) => process.off(signal, onSignal));
+              process.off('beforeExit', onBeforeExit);
+            };
+            signals.forEach((signal) => process.on(signal, onSignal));
+            process.on('beforeExit', onBeforeExit);
+          });
+
+        await waitForExit();
+      } else {
+        // One-shot mode with timeout
+        const duration = timeout ?? 5;
+        console.log(gray(`Capturing network requests for ${duration} seconds...`));
+        await new Promise((resolve) => setTimeout(resolve, duration * 1000));
+      }
+    } finally {
+      await browser.disconnect();
+    }
+  });
+
+program
   .command('search <query...>')
   .description('Google search with optional readable content extraction.')
   .option('--port <number>', 'Debugger port (default: 9222)', (value) => Number.parseInt(value, 10), DEFAULT_PORT)
@@ -596,54 +893,12 @@ program
 
     const { browser, page } = await getActivePage(port);
     try {
-      const results: { title: string; link: string; snippet: string; content?: string }[] = [];
-      let start = 0;
-      while (results.length < count) {
-        const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}&start=${start}`;
-        await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {});
-        await page.waitForSelector('div.MjjYud', { timeout: 3000 }).catch(() => {});
-
-        const pageResults = await page.evaluate(() => {
-          const items: { title: string; link: string; snippet: string }[] = [];
-          document.querySelectorAll('div.MjjYud').forEach((result) => {
-            const titleEl = result.querySelector('h3');
-            const linkEl = result.querySelector('a');
-            const snippetEl = result.querySelector('div.VwiC3b, div[data-sncf]');
-            const link = linkEl?.getAttribute('href') ?? '';
-            if (titleEl && linkEl && link && !link.startsWith('https://www.google.com')) {
-              items.push({
-                title: titleEl.textContent?.trim() ?? '',
-                link,
-                snippet: snippetEl?.textContent?.trim() ?? '',
-              });
-            }
-          });
-          return items;
-        });
-
-        for (const r of pageResults) {
-          if (results.length >= count) break;
-          if (!results.some((existing) => existing.link === r.link)) {
-            results.push(r);
-          }
-        }
-
-        if (pageResults.length === 0 || start >= 90) {
-          break;
-        }
-        start += 10;
-      }
+      const results: { title: string; link: string; snippet: string; content?: string }[] =
+        await collectSearchResults(page, query, count, timeoutMs);
 
       if (fetchContent) {
         for (const result of results) {
-          try {
-            await page.goto(result.link, { waitUntil: 'networkidle2', timeout: timeoutMs }).catch(() => {});
-            const article = await extractReadableContent(page);
-            result.content = article.content ?? '(No readable content)';
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            result.content = `(Error fetching content: ${message})`;
-          }
+          result.content = await fetchResultContent(page, result.link, timeoutMs);
         }
       }
 
@@ -663,6 +918,10 @@ program
       if (results.length === 0) {
         console.log('No results found.');
       }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(message);
+      process.exitCode = 1;
     } finally {
       await browser.disconnect();
     }
@@ -678,14 +937,17 @@ program
     const timeoutMs = Math.max(3, (options.timeout as number) ?? 10) * 1000;
     const { browser, page } = await getActivePage(port);
     try {
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: timeoutMs }).catch(() => {});
-      const article = await extractReadableContent(page);
+      const article = await loadReadablePage(page, url, timeoutMs);
       console.log(`URL: ${article.url}`);
       if (article.title) {
         console.log(`Title: ${article.title}`);
       }
       console.log('');
       console.log(article.content ?? '(No readable content)');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(message);
+      process.exitCode = 1;
     } finally {
       await browser.disconnect();
     }
@@ -828,8 +1090,8 @@ async function ensureReadability(page: any) {
     // ignore
   }
   const scripts = [
-    'https://unpkg.com/@mozilla/readability@0.4.4/Readability.js',
-    'https://unpkg.com/turndown@7.1.2/dist/turndown.js',
+    'https://unpkg.com/@mozilla/readability@0.6.0/Readability.js',
+    'https://unpkg.com/turndown@7.2.4/dist/turndown.js',
     'https://unpkg.com/turndown-plugin-gfm@1.0.2/dist/turndown-plugin-gfm.js',
   ];
   for (const src of scripts) {
@@ -844,6 +1106,86 @@ async function ensureReadability(page: any) {
       // best-effort; continue
     }
   }
+}
+
+export async function collectSearchResults(
+  page: any,
+  query: string,
+  count: number,
+  timeoutMs: number,
+): Promise<{ title: string; link: string; snippet: string }[]> {
+  const results: { title: string; link: string; snippet: string }[] = [];
+  let start = 0;
+  while (results.length < count) {
+    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(query)}&start=${start}`;
+    await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    await page.waitForSelector('div.MjjYud', { timeout: 3000 }).catch(() => {});
+
+    const pageResults = await page.evaluate(() => {
+      const items: { title: string; link: string; snippet: string }[] = [];
+      document.querySelectorAll('div.MjjYud').forEach((result) => {
+        const titleEl = result.querySelector('h3');
+        const linkEl = result.querySelector('a');
+        const snippetEl = result.querySelector('div.VwiC3b, div[data-sncf]');
+        const link = linkEl?.getAttribute('href') ?? '';
+        if (titleEl && linkEl && link && !link.startsWith('https://www.google.com')) {
+          items.push({
+            title: titleEl.textContent?.trim() ?? '',
+            link,
+            snippet: snippetEl?.textContent?.trim() ?? '',
+          });
+        }
+      });
+      return items;
+    });
+
+    for (const result of pageResults) {
+      if (results.length >= count) break;
+      if (!results.some((existing) => existing.link === result.link)) {
+        results.push(result);
+      }
+    }
+
+    if (pageResults.length === 0 || start >= 90) {
+      break;
+    }
+    start += 10;
+  }
+  return results;
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'TimeoutError') return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /timeout/i.test(message);
+}
+
+async function waitForQuietNetwork(page: any, timeoutMs: number): Promise<void> {
+  try {
+    await page.waitForNetworkIdle({ idleTime: 500, concurrency: 2, timeout: timeoutMs });
+  } catch (error) {
+    if (!isTimeoutError(error)) throw error;
+  }
+}
+
+export async function fetchResultContent(page: any, url: string, timeoutMs: number): Promise<string> {
+  try {
+    const article = await loadReadablePage(page, url, timeoutMs);
+    return article.content ?? '(No readable content)';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `(Error fetching content: ${message})`;
+  }
+}
+
+export async function loadReadablePage(
+  page: any,
+  url: string,
+  timeoutMs: number,
+): Promise<{ title?: string; content?: string; url: string }> {
+  await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+  await waitForQuietNetwork(page, timeoutMs);
+  return extractReadableContent(page);
 }
 
 async function extractReadableContent(page: any): Promise<{ title?: string; content?: string; url: string }> {
@@ -1041,4 +1383,22 @@ function fetchJson(url: string, timeoutMs = 2000): Promise<unknown> {
   });
 }
 
-program.parseAsync(process.argv);
+export function isMainModule(
+  metaMain: boolean | null | undefined = import.meta.main,
+  argvPath: string | undefined = process.argv[1],
+  moduleUrl: string = import.meta.url,
+): boolean {
+  if (typeof metaMain === 'boolean') return metaMain;
+  if (!argvPath) return false;
+
+  const modulePath = fileURLToPath(moduleUrl);
+  try {
+    return realpathSync(argvPath) === realpathSync(modulePath);
+  } catch {
+    return path.resolve(argvPath) === modulePath;
+  }
+}
+
+if (isMainModule()) {
+  void program.parseAsync(process.argv);
+}

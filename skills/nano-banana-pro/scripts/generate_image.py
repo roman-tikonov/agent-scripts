@@ -2,21 +2,46 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#     "google-genai>=1.0.0",
+#     "google-genai>=3.6.1",
 #     "pillow>=10.0.0",
 # ]
 # ///
 """
-Generate images using Google's Nano Banana Pro (Gemini 3 Pro Image) API.
+Generate images with Nano Banana 2 (Gemini 3.1 Flash Image) by default.
+Use --model pro to select Nano Banana Pro (Gemini 3 Pro Image).
 
 Usage:
-    uv run generate_image.py --prompt "your image description" --filename "output.png" [--resolution 1K|2K|4K] [--api-key KEY]
+    uv run generate_image.py --prompt "your image description" --filename "output.png" [--resolution 512|1K|2K|4K] [--api-key KEY] [--model flash|pro|MODEL_ID]
 """
 
 import argparse
 import os
 import sys
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+
+
+# GA IDs are served on google-genai's default v1 API. -preview IDs exist only on v1beta.
+DEFAULT_MODEL = "gemini-3.1-flash-image"
+MODEL_ENV = "NANO_BANANA_MODEL"
+MODEL_ALIASES = {"flash": "gemini-3.1-flash-image", "pro": "gemini-3-pro-image"}
+
+
+def normalize_model(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise argparse.ArgumentTypeError("model must not be empty")
+    return MODEL_ALIASES.get(value.lower(), value)
+
+
+def select_model(cli_model: str | None) -> str:
+    """Select the flag, then NANO_BANANA_MODEL, then the default."""
+    if cli_model:
+        return cli_model
+    env_model = os.environ.get(MODEL_ENV, "").strip()
+    if env_model:
+        return normalize_model(env_model)
+    return DEFAULT_MODEL
 
 
 def get_api_key(provided_key: str | None) -> str | None:
@@ -26,9 +51,59 @@ def get_api_key(provided_key: str | None) -> str | None:
     return os.environ.get("GEMINI_API_KEY")
 
 
+def normalize_resolution(value: str) -> str:
+    normalized = value.strip().upper()
+    aliases = {
+        "0.5K": "512",
+        "512PX": "512",
+        "512P": "512",
+    }
+    normalized = aliases.get(normalized, normalized)
+    if normalized not in {"512", "1K", "2K", "4K"}:
+        raise argparse.ArgumentTypeError("choose from 512, 1K, 2K, or 4K")
+    return normalized
+
+
+@contextmanager
+def create_output(path: Path):
+    """Create a new output without following leaf or parent symlinks."""
+    if not path.name or path.name == "..":
+        raise ValueError("Output must name a new file")
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise OSError("Safe image output requires POSIX directory handles")
+
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        directory = os.open(path.anchor or ".", directory_flags)
+        stack.callback(os.close, directory)
+        parents = path.parts[1:-1] if path.is_absolute() else path.parts[:-1]
+        for component in parents:
+            try:
+                child = os.open(component, directory_flags, dir_fd=directory)
+            except FileNotFoundError:
+                try:
+                    os.mkdir(component, dir_fd=directory)
+                except FileExistsError:
+                    pass
+                child = os.open(component, directory_flags, dir_fd=directory)
+            stack.callback(os.close, child)
+            directory = child
+
+        # Exclusive creation rejects existing files, hard links and dangling links.
+        descriptor = os.open(
+            path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o666, dir_fd=directory,
+        )
+        with os.fdopen(descriptor, "wb") as output:
+            yield output
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate images using Nano Banana Pro (Gemini 3 Pro Image)"
+        description=(
+            "Generate images with Nano Banana 2 (Gemini 3.1 Flash Image) by default. "
+            "Use --model pro to select Nano Banana Pro (Gemini 3 Pro Image)."
+        )
     )
     parser.add_argument(
         "--prompt", "-p",
@@ -38,7 +113,7 @@ def main():
     parser.add_argument(
         "--filename", "-f",
         required=True,
-        help="Output filename (e.g., sunset-mountains.png)"
+        help="New output filename; existing files and symlink paths are rejected"
     )
     parser.add_argument(
         "--input-image", "-i",
@@ -46,16 +121,28 @@ def main():
     )
     parser.add_argument(
         "--resolution", "-r",
-        choices=["1K", "2K", "4K"],
+        type=normalize_resolution,
         default="1K",
-        help="Output resolution: 1K (default), 2K, or 4K"
+        metavar="{512,1K,2K,4K}",
+        help="Output resolution: 512, 1K (default), 2K, or 4K"
     )
     parser.add_argument(
         "--api-key", "-k",
         help="Gemini API key (overrides GEMINI_API_KEY env var)"
     )
+    parser.add_argument(
+        "--model", "-m",
+        type=normalize_model,
+        default=None,
+        metavar="MODEL",
+        help=(
+            "Image model id or alias: flash (default, gemini-3.1-flash-image) or "
+            "pro (gemini-3-pro-image, Nano Banana Pro); overrides NANO_BANANA_MODEL"
+        )
+    )
 
     args = parser.parse_args()
+    model = select_model(args.model)
 
     # Get API key
     api_key = get_api_key(args.api_key)
@@ -76,7 +163,6 @@ def main():
 
     # Set up output path
     output_path = Path(args.filename)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Load input image if provided
     input_image = None
@@ -105,14 +191,14 @@ def main():
     # Build contents (image first if editing, prompt only if generating)
     if input_image:
         contents = [input_image, args.prompt]
-        print(f"Editing image with resolution {output_resolution}...")
+        print(f"Editing image with resolution {output_resolution} using {model}...")
     else:
         contents = args.prompt
-        print(f"Generating image with resolution {output_resolution}...")
+        print(f"Generating image with resolution {output_resolution} using {model}...")
 
     try:
         response = client.models.generate_content(
-            model="gemini-3-pro-image-preview",
+            model=model,
             contents=contents,
             config=types.GenerateContentConfig(
                 response_modalities=["TEXT", "IMAGE"],
@@ -123,7 +209,7 @@ def main():
         )
 
         # Process response and convert to PNG
-        image_saved = False
+        output_image = None
         for part in response.parts:
             if part.text is not None:
                 print(f"Model response: {part.text}")
@@ -144,15 +230,16 @@ def main():
                 if image.mode == 'RGBA':
                     rgb_image = PILImage.new('RGB', image.size, (255, 255, 255))
                     rgb_image.paste(image, mask=image.split()[3])
-                    rgb_image.save(str(output_path), 'PNG')
+                    output_image = rgb_image
                 elif image.mode == 'RGB':
-                    image.save(str(output_path), 'PNG')
+                    output_image = image
                 else:
-                    image.convert('RGB').save(str(output_path), 'PNG')
-                image_saved = True
+                    output_image = image.convert('RGB')
 
-        if image_saved:
-            full_path = output_path.resolve()
+        if output_image is not None:
+            with create_output(output_path) as output:
+                output_image.save(output, 'PNG')
+            full_path = output_path.absolute()
             print(f"\nImage saved: {full_path}")
         else:
             print("Error: No image was generated in the response.", file=sys.stderr)

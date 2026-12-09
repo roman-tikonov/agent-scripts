@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { YoutubeTranscript } from "youtube-transcript-plus";
+import { decodeHtmlEntities } from "./html-entities.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -92,26 +93,6 @@ function extractYouTubeId(input) {
   if (/^[a-zA-Z0-9_-]{11}$/.test(raw)) return raw;
   const m = raw.match(/(?:v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
   return m ? m[1] : null;
-}
-
-function decodeHtmlEntities(input) {
-  if (!input) return input;
-  // Some transcripts come back double-encoded (e.g. "&amp;#39;").
-  // Decode up to 2 passes; stop once stable.
-  let text = input;
-  for (let i = 0; i < 2; i++) {
-    const decoded = text
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'")
-      .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
-      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
-    if (decoded === text) break;
-    text = decoded;
-  }
-  return text;
 }
 
 function formatTimestamp(seconds) {
@@ -266,21 +247,17 @@ async function cmdTranscript({ url, lang, timestamps, keepBrackets, extra }) {
     extra,
   });
 
+  let paragraph;
   try {
     const raw = fs.readFileSync(subtitlePath, "utf8");
     const segments = subtitlePath.endsWith(".srt") ? parseSrt(raw) : parseVtt(raw);
-    if (timestamps) {
-      // Subtitle timestamps are inconsistent across sites; keep output stable here.
-      const paragraph = toParagraph(segments, { keepBrackets });
-      process.stdout.write(paragraph + "\n");
-      return;
-    }
-    const paragraph = toParagraph(segments, { keepBrackets });
-    if (!paragraph) die("empty transcript from subtitles");
-    process.stdout.write(paragraph + "\n");
+    // Subtitle timestamps vary across sites; keep the fallback output as a paragraph.
+    paragraph = toParagraph(segments, { keepBrackets });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+  if (!paragraph) die("empty transcript from subtitles");
+  process.stdout.write(paragraph + "\n");
 }
 
 async function cmdSubs({ url, lang, outputDir, extra }) {
@@ -379,8 +356,53 @@ async function cmdFormats({ url, extra }) {
   process.stdout.write(r.out);
 }
 
-function usage() {
+function usage(command) {
   const rel = path.relative(process.cwd(), path.join(__dirname, "vtd.js"));
+  const lines = {
+    transcript: [
+      "usage:",
+      `  ${rel} transcript --url 'https://…' [--lang en] [--timestamps] [--keep-brackets] [-- <yt-dlp extra…>]`,
+      "",
+      "flags:",
+      "  --url URL          video URL",
+      "  --lang CODE        subtitle language (default: en)",
+      "  --timestamps       print timestamps when available",
+      "  --keep-brackets    keep bracketed cues like [Music]",
+    ],
+    download: [
+      "usage:",
+      `  ${rel} download --url 'https://…' [--output-dir ~/Downloads] [-- <yt-dlp extra…>]`,
+      "",
+      "flags:",
+      "  --url URL          video URL",
+      "  --output-dir DIR   output directory",
+    ],
+    audio: [
+      "usage:",
+      `  ${rel} audio --url 'https://…' [--output-dir ~/Downloads] [-- <yt-dlp extra…>]`,
+      "",
+      "flags:",
+      "  --url URL          video URL",
+      "  --output-dir DIR   output directory",
+    ],
+    subs: [
+      "usage:",
+      `  ${rel} subs --url 'https://…' [--output-dir ~/Downloads] [--lang en] [-- <yt-dlp extra…>]`,
+      "",
+      "flags:",
+      "  --url URL          video URL",
+      "  --lang CODE        subtitle language (default: en)",
+      "  --output-dir DIR   output directory",
+    ],
+    formats: [
+      "usage:",
+      `  ${rel} formats --url 'https://…' [-- <yt-dlp extra…>]`,
+      "",
+      "flags:",
+      "  --url URL          video URL",
+    ],
+  };
+  if (command && lines[command]) return lines[command].join("\n");
   return [
     "usage:",
     `  ${rel} transcript --url 'https://…' [--lang en] [--timestamps] [--keep-brackets] [-- <yt-dlp extra…>]`,
@@ -397,6 +419,11 @@ async function main() {
 
   if (!cmd || cmd === "help" || cmd === "-h" || cmd === "--help") {
     process.stdout.write(usage() + "\n");
+    return;
+  }
+
+  if (opts.help || positional[1] === "help" || positional[1] === "-h" || positional[1] === "--help") {
+    process.stdout.write(usage(cmd) + "\n");
     return;
   }
 
