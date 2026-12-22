@@ -29,6 +29,8 @@ Budget: half a day of agent time; the eval costs roughly 5–15 USD in executor 
 - Verbatim copies of an outside master (synced instruction files) keep the master's formatting: baseline them, never reflow.
 - How-tos for a module move into that module's docstring; the prose keeps a one-line pointer.
 - Cut the prose only after its check is green. Keep the short form's pointers to where behavior is documented.
+- Before deleting anything classed as **restates**, compare it fact by fact with the user docs and the code. A true fact written nowhere else moves into the file that owns it; a contradiction between docs and code gets fixed. A bucket label alone is not proof.
+- Checks that scan files list them through git (`git ls-files`), so ignored local folders don't fail them.
 
 ## 3. Ablation eval
 
